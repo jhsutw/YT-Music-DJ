@@ -1,61 +1,75 @@
 # CLAUDE.md
 
-## 與我互動的規則（重要）
+## Interaction Rules (IMPORTANT)
 
-- **主要用中文回答**：一律使用繁體中文。只有專有名詞、技術名詞（例如 Manifest V3、service worker、chrome.storage、API key）才保留 English。
-- **不確定先問**：遇到不確定、有多種做法、或需要破壞性操作（刪除檔案、覆寫、改動既有行為）時，**先問我**再動手，不要自己亂操作或自行假設。
+- **Reply primarily in Traditional Chinese (繁體中文)**. Keep proper nouns and technical terms in English (e.g. Manifest V3, service worker, chrome.storage, API key).
+- **Ask before acting when uncertain**: if something is ambiguous, has multiple valid approaches, or requires a destructive operation (deleting files, overwriting, changing existing behavior), ask first — never assume.
 
 ---
 
-## 專案簡介
+## Project Overview
 
-**YT Music DJ** 是一個 Chrome Extension（Manifest V3），讓使用者依喜好篩選並自動播放 YouTube 音樂影片。
-核心流程：使用者選標籤／輸入文字 → OpenAI 解析成搜尋條件 → YouTube Data API v3 搜尋、篩選、評分 → 自動播放佇列。
+**YT Music DJ** is a Chrome extension (Manifest V3) that filters and auto-plays YouTube music videos based on user preferences.
 
-## 目錄結構
+Core flow: user picks tags / types free text → OpenAI parses them into search specs → YouTube Data API v3 searches, filters and scores candidates → auto-play queue.
+
+Repo: https://github.com/jhsutw/YT-Music-DJ (push via SSH alias `github-jhsutw`).
+
+## Directory Structure
 
 ```
 chrome-extension/
-├── manifest.json          # MV3 設定、權限、module service worker、content script
+├── manifest.json          # MV3 config, permissions, module service worker, content script
 ├── popup/
-│   ├── popup.html         # 6 個區塊 + 設定面板
-│   ├── popup.css          # 深色主題（#0f0f0f / #ff0000），寬 380px
-│   └── popup.js           # UI 控制（純訊息溝通，無 import）
-├── content/content.js     # 在 youtube.com 上控制自動播放佇列
-├── background/background.js  # module service worker：佇列管理 + API 代理
+│   ├── popup.html         # Sections + settings panel (data-i18n attributes)
+│   ├── popup.css          # Dark theme (#0f0f0f / #ff0000), 380px wide
+│   └── popup.js           # UI controller (message-passing only, no imports) + i18n
+├── content/content.js     # Runs on youtube.com: autoplay, track-end detection
+├── background/background.js  # Module service worker: queue state + API proxy
 └── utils/
-    ├── openai.js          # resolveTagsFromText（gpt-4o-mini，JSON 模式）
-    ├── youtube.js         # searchMusicVideos（快取→搜尋→詳情→篩選→評分）
-    ├── cache.js           # 搜尋結果快取（1 小時 TTL，24 小時清理）
-    └── history.js         # 播放歷史（最多 100 筆）
+    ├── openai.js          # resolveTagsFromText (gpt-4o-mini, JSON mode)
+    ├── youtube.js         # searchMusicVideos (cache → tiered search → details → filter → score)
+    ├── cache.js           # Search cache (1h TTL, 24h max age, 20-entry cap, v2 key prefix)
+    └── history.js         # Play history (max 100 entries)
+README.md                  # Public-facing English README
 ```
 
-## 架構重點
+## Architecture Highlights
 
-- **所有 API 呼叫都走 `background.js`**：避免 popup／content 的 CORS 問題。只有 service worker 是 ES module，負責 import `utils/` 裡的模組；popup 與 content 透過 `chrome.runtime.sendMessage` 與它溝通。
-- **狀態保存在 background**：佇列（queue）、currentIndex、feedbackHistory 都存在 service worker。`content.js` 在每次頁面載入／`yt-navigate-finish` 時重新向 background 查詢 `GET_QUEUE`，掛上每 2 秒的 `video.ended` 偵測，並送 `VIDEO_STARTED`（有防重複）以記錄歷史。
-- **靜默重新搜尋**：累積 3 次 feedback 後，background 會自己重跑 `resolveTagsFromText` + `searchMusicVideos`，只把不重複的影片接到佇列尾端，不打斷正在播放的影片，並對 popup 廣播 `QUEUE_UPDATED`。
+- **All API calls go through `background.js`** (avoids CORS in popup/content). Only the service worker is an ES module and imports from `utils/`; popup and content communicate with it via `chrome.runtime.sendMessage`.
+- **State lives in background and is persisted**: queue, currentIndex, feedbackHistory, feedbackSinceSearch are stored under the `dj_state` key in `chrome.storage.local`, so they survive both popup closing and MV3 service worker termination. `ensureState()` hydrates once per worker lifetime.
+- **Content script** re-queries `GET_QUEUE` on every page load / `yt-navigate-finish`, attaches an `ended` event listener to the `<video>` (a 2s poller re-attaches it across SPA navigations and acts as a missed-event safety net), disables YouTube's native autonav toggle, and reports `VIDEO_STARTED` (deduped) for history. All chrome API calls are guarded with `isContextValid()` (`chrome.runtime.id`) to survive extension reloads without "Extension context invalidated" errors.
+- **Silent re-search**: after 3 accumulated feedback signals, background re-runs `resolveTagsFromText` + `searchMusicVideos`, appends only non-duplicate videos to the queue tail without interrupting playback, and broadcasts `QUEUE_UPDATED`.
+- **Tiered search** (`youtube.js`): Music category query → same query without category → first 2 keywords → first keyword + "music". Stops as soon as ≥10 candidate ids are accumulated (quota saving). Duration filter is also tiered: 60–720s preferred → 30s–30min backfill → unfiltered as last resort.
+- **Scoring** (`youtube.js`): `artistBonus (1000, title/channel hit only) + dimensionsMatched × 100 + quality (hint density, ≤9) + tempo/popularity bonuses (1 each) − language penalty (150 on script mismatch)`. Channel diversity cap: max 2 tracks per channel, except artist-matched videos (score ≥ 1000). Empty results are never cached.
+- **Hard-constraint guarantee** (`openai.js`): after parsing, `selectedTags` values are merged back into the output if the model dropped them. The system prompt includes a glossary mapping Chinese UI labels to concepts, an artist rule (artist name verbatim, first keyword), and strict conflict rules (only direct contradictions, never the whole userText).
+- **i18n** (`popup.js`): bilingual UI (Traditional Chinese / English) via the `UI_TEXT` dictionary; static HTML uses `data-i18n` / `data-i18n-ph` / `data-i18n-title` attributes. Tag/preset **values stay canonical Chinese** — only display text is translated. Language stored as `ui_language`.
 
-## API Key 儲存
+## chrome.storage.local Keys
 
-存在 `chrome.storage.local`：
-- `openai_api_key`
-- `youtube_api_key`
+`openai_api_key`, `youtube_api_key`, `ui_language`, `dj_state`, `last_selected_tags`, `last_user_text`, `play_history`, `cache_v2_*`
 
-由 popup 右上角 ⚙️ 設定面板輸入。
+API keys are entered via the ⚙️ settings panel (which includes links to the official pages for obtaining keys).
 
-## MVP 範圍（尚未實作）
+## Message Protocol
 
-- **不做** Google OAuth 與「加入播放清單」功能。相關按鈕已自 UI 移除。
+`RESOLVE_TAGS`, `SEARCH`, `START_QUEUE`, `NEXT_VIDEO`, `PLAY_INDEX`, `GET_QUEUE`, `FEEDBACK`, `VIDEO_STARTED`, `RE_SEARCH`, `PLAY_VIDEO`, `NOW_PLAYING`, `QUEUE_ENDED`, `QUEUE_UPDATED`
 
-## 已知的行為取捨
+## Out of Scope
 
-- `utils/youtube.js` 的篩選步驟會**移除沒有 `tags` 欄位的影片**（依規格）。實務上不少音樂影片沒有 tags，可能導致結果偏少；若要放寬，改 `utils/youtube.js` 的篩選邏輯。
-- 評分用的 BPM 是從影片描述文字中以 regex 抓取，並非每支影片都有。
+- **No** Google OAuth / "add to playlist" feature. The button has been removed from the UI.
+- **No** word-embedding similarity scoring — considered and deliberately skipped; matching stays keyword-based with LLM-side query expansion.
 
-## 開發注意事項
+## Known Tradeoffs
 
-- **純 Vanilla JS**，不使用任何 framework。
-- UI 支援**繁體中文／英文**雙語（`ui_language` 存於 `chrome.storage.local`，預設繁中；翻譯字典在 `popup.js` 的 `UI_TEXT`）。標籤與 preset 的**內部值固定為中文**，只翻譯顯示文字。
-- 訊息協定（message type）：`RESOLVE_TAGS`、`SEARCH`、`START_QUEUE`、`NEXT_VIDEO`、`PLAY_INDEX`、`GET_QUEUE`、`FEEDBACK`、`VIDEO_STARTED`、`RE_SEARCH`、`PLAY_VIDEO`、`NOW_PLAYING`、`QUEUE_ENDED`、`QUEUE_UPDATED`。
-- 載入方式：`chrome://extensions` → 開發人員模式 → 載入未封裝項目 → 選 `chrome-extension/` 資料夾。
+- BPM for tempo scoring is regex-extracted from video descriptions — most videos don't have it.
+- Each search costs 100 quota units (plus 100 per extra fallback tier); free daily quota supports roughly 30–90 searches.
+- Queue preview shows raw internal scores (e.g. 201.5), which leak the tier structure.
+- Not yet Web Store ready: missing icons, unused permissions (`identity`, `scripting`), no privacy policy.
+
+## Development Notes
+
+- **Pure vanilla JS** — no frameworks, no dependencies.
+- UI is bilingual (zh-Hant / en); all user-facing strings go through the `UI_TEXT` dictionary in `popup.js`.
+- Load for development: `chrome://extensions` → Developer mode → Load unpacked → select `chrome-extension/`.
+- After editing code, reload the extension AND refresh open YouTube tabs (old content scripts keep running otherwise).
