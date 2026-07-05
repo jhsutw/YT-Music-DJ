@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>YT Music DJ</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <h1 class="app-title">🎧 YT Music DJ</h1>
+      <div class="header-actions">
+        <button
+          id="popout-btn"
+          class="icon-btn"
+          data-i18n-title="popoutTitle"
+          aria-label="popout"
+        >
+          ⧉
+        </button>
+        <button id="settings-btn" class="icon-btn" data-i18n-title="settingsTitle" aria-label="settings">⚙️</button>
+      </div>
+    </header>
+
+    <!-- Settings Panel -->
+    <section id="settings-panel" class="settings-panel hidden">
+      <h2 class="section-title" data-i18n="apiSettingsTitle">API 設定</h2>
+      <label class="field-label" for="openai-key">OpenAI API Key</label>
+      <input type="password" id="openai-key" class="text-input" placeholder="sk-..." />
+      <a
+        class="key-link"
+        href="https://platform.openai.com/api-keys"
+        target="_blank"
+        rel="noopener"
+        data-i18n="getOpenaiKey"
+        >取得 OpenAI API Key ↗</a
+      >
+      <label class="field-label" for="youtube-key">YouTube API Key</label>
+      <input type="password" id="youtube-key" class="text-input" placeholder="AIza..." />
+      <a
+        class="key-link"
+        href="https://console.cloud.google.com/apis/credentials"
+        target="_blank"
+        rel="noopener"
+        data-i18n="getYoutubeKey"
+        >取得 YouTube API Key ↗</a
+      >
+      <label class="field-label">介面語言 / Language</label>
+      <div class="lang-toggle">
+        <button id="lang-zh" class="btn btn-secondary lang-btn">繁體中文</button>
+        <button id="lang-en" class="btn btn-secondary lang-btn">English</button>
+      </div>
+      <div class="settings-actions">
+        <button id="save-keys-btn" class="btn btn-primary" data-i18n="saveBtn">儲存</button>
+        <button id="close-settings-btn" class="btn btn-secondary" data-i18n="closeBtn">關閉</button>
+      </div>
+      <p id="settings-status" class="status-text"></p>
+    </section>
+
+    <main id="main-view">
+      <!-- Section 6 — Preset Scenarios -->
+      <section id="presets-section" class="section">
+        <h2 class="section-title" data-i18n="presetsTitle">情境快速開始</h2>
+        <div class="preset-grid">
+          <button class="preset-btn" data-preset="sleep" data-i18n="presetSleep">🌙 夜晚放鬆</button>
+          <button class="preset-btn" data-preset="workout" data-i18n="presetWorkout">💪 運動健身</button>
+          <button class="preset-btn" data-preset="study" data-i18n="presetStudy">📚 讀書專注</button>
+          <button class="preset-btn" data-preset="driving" data-i18n="presetDriving">🚗 開車兜風</button>
+        </div>
+      </section>
+
+      <!-- Section 1 — Quick Tags -->
+      <section class="section">
+        <h2 class="section-title" data-i18n="filterTitle">快速篩選</h2>
+        <div id="tag-groups"></div>
+      </section>
+
+      <!-- Section 2 — Free text -->
+      <section class="section">
+        <label class="field-label" for="free-text" data-i18n="freeTextLabel"
+          >補充描述（與篩選衝突時，以上方篩選為主）</label
+        >
+        <textarea
+          id="free-text"
+          class="text-area"
+          data-i18n-ph="freeTextPh"
+          placeholder="用文字描述你想聽的音樂，例如：適合夜晚開車聽的慢節奏英文歌"
+        ></textarea>
+      </section>
+
+      <!-- Section 5 controls (search trigger) -->
+      <section class="section">
+        <div class="search-actions">
+          <button id="search-btn" class="btn btn-primary" data-i18n="searchBtn">開始搜尋</button>
+          <button id="reset-btn" class="btn btn-secondary" data-i18n="resetBtn" data-i18n-title="resetTitle">
+            ↺ 重設
+          </button>
+        </div>
+        <div id="status-bar" class="status-bar hidden">
+          <div class="spinner"></div>
+          <span id="status-message">處理中…</span>
+        </div>
+        <p id="error-message" class="error-message hidden"></p>
+      </section>
+
+      <!-- Section 3 — Resolved tags -->
+      <section id="resolved-section" class="section hidden">
+        <h2 class="section-title" data-i18n="resolvedTitle">解析結果</h2>
+        <div id="resolved-chips" class="chip-wrap"></div>
+        <div id="conflict-chips" class="chip-wrap"></div>
+      </section>
+
+      <!-- Section 4 — Queue Preview -->
+      <section id="queue-section" class="section hidden">
+        <h2 class="section-title" data-i18n="queueTitle">播放清單預覽</h2>
+        <ul id="queue-list" class="queue-list"></ul>
+        <button id="confirm-play-btn" class="btn btn-primary btn-block" data-i18n="confirmPlay">
+          確認並開始播放
+        </button>
+      </section>
+
+      <!-- Now Playing (during playback) -->
+      <section id="playing-section" class="section hidden">
+        <h2 class="section-title" data-i18n="playingTitle">正在播放</h2>
+        <div class="now-playing">
+          <img id="np-thumb" class="np-thumb" alt="" />
+          <div class="np-meta">
+            <div id="np-title" class="np-title"></div>
+            <div id="np-channel" class="np-channel"></div>
+          </div>
+        </div>
+        <div class="playback-controls">
+          <button id="like-btn" class="btn btn-ctrl" data-i18n="likeBtn">👍 喜歡</button>
+          <button id="skip-btn" class="btn btn-ctrl" data-i18n="skipBtn">👎 跳過</button>
+          <button id="prev-btn" class="btn btn-ctrl" data-i18n="prevBtn">⏮ 上一首</button>
+          <button id="next-btn" class="btn btn-ctrl" data-i18n="nextBtn">⏭ 下一首</button>
+        </div>
+        <p id="fb-msg" class="fb-msg"></p>
+      </section>
+
+      <!-- Queue ended -->
+      <section id="ended-section" class="section hidden">
+        <p class="ended-text" data-i18n="endedText">播放清單已結束</p>
+        <button id="restart-btn" class="btn btn-primary btn-block" data-i18n="restartBtn">重新搜尋</button>
+      </section>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

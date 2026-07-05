@@ -1,0 +1,5 @@
+# 不要把 API key 上傳
+.env
+
+# macOS
+.DS_Store
